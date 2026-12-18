@@ -1,0 +1,177 @@
+// SUPABASE-POWERED CUSTOMER MENU
+let categories = ["All"];
+let menu = [];
+let cart = [];
+let gps = "";
+
+function showCategories() {
+  const box = document.getElementById("categories");
+  box.innerHTML = "";
+
+  categories.forEach(c => {
+    const b = document.createElement("button");
+    b.textContent = c;
+    b.className = c === "All" ? "active" : "";
+
+    b.onclick = () => {
+      document.querySelectorAll(".category button")
+        .forEach(x => x.classList.remove("active"));
+
+      b.classList.add("active");
+      showMenu(c);
+    };
+
+    box.appendChild(b);
+  });
+}
+
+function showMenu(cat = "All") {
+  const list = cat === "All"
+    ? menu
+    : menu.filter(x => x.cat === cat);
+
+  const grid = document.getElementById("menuGrid");
+
+  if (!list.length) {
+    grid.innerHTML = "<p>No food available in this category.</p>";
+    return;
+  }
+
+  grid.innerHTML = list.map(x => {
+    const i = menu.indexOf(x);
+
+    return `
+      <article class="food">
+        <div class="emoji">${x.icon || "🍽️"}</div>
+        <h3>${x.name}</h3>
+        <div class="desc">${x.desc || ""}</div>
+        <div class="price">
+          KSh ${Number(x.price).toLocaleString()}
+        </div>
+        <button class="dark" onclick="add(${i})">
+          + ADD TO CART
+        </button>
+      </article>
+    `;
+  }).join("");
+}
+
+async function loadMenu() {
+  const grid = document.getElementById("menuGrid");
+
+  grid.innerHTML = "<p>Loading our delicious food menu...</p>";
+
+  const { data, error } = await supabaseClient
+    .from("owino_menu_items")
+    .select("*")
+    .eq("is_available", true)
+    .order("sort_order", { ascending: true })
+    .order("name", { ascending: true });
+
+  if (error) {
+    console.error("Menu loading error:", error);
+    grid.innerHTML =
+      "<p>We could not load the menu. Please refresh the page.</p>";
+    return;
+  }
+
+  menu = (data || []).map(item => ({
+    id: item.id,
+    name: item.name,
+    price: Number(item.price_kes),
+    cat: item.category,
+    icon: item.icon || "🍽️",
+    desc: item.description || ""
+  }));
+
+  // Remove unavailable or deleted food from the cart.
+  cart = cart.filter(cartItem =>
+    menu.some(item => item.id === cartItem.id)
+  );
+
+  // Update prices if the admin changes them.
+  cart.forEach(cartItem => {
+    const latest = menu.find(item => item.id === cartItem.id);
+    if (latest) {
+      cartItem.price = latest.price;
+      cartItem.name = latest.name;
+    }
+  });
+
+  categories = [
+    "All",
+    ...new Set(menu.map(item => item.cat).filter(Boolean))
+  ];
+
+  showCategories();
+  showMenu();
+  showCart();
+}
+
+// Add food to cart.
+function add(i) {
+  const x = menu[i];
+  if (!x) return;
+
+  const existing = cart.find(y => y.id === x.id);
+
+  if (existing) {
+    existing.qty++;
+  } else {
+    cart.push({ ...x, qty: 1 });
+  }
+
+  showCart();
+}
+
+function change(i, n) {
+  cart[i].qty += n;
+
+  if (cart[i].qty < 1) {
+    cart.splice(i, 1);
+  }
+
+  showCart();
+}
+
+function showCart() {
+  document.getElementById("cartItems").innerHTML =
+    cart.length
+      ? cart.map((x, i) => `
+        <div class="cartrow">
+          <div>
+            <b>${x.name}</b>
+            <div class="small">KSh ${x.price} each</div>
+          </div>
+          <div class="qty">
+            <button type="button" onclick="change(${i},-1)">−</button>
+            ${x.qty}
+            <button type="button" onclick="change(${i},1)">+</button>
+          </div>
+          <b>KSh ${x.price * x.qty}</b>
+        </div>
+      `).join("")
+      : "Your cart is empty. Add food from the menu.";
+
+  document.getElementById("total").textContent =
+    cart.reduce((s, x) => s + x.price * x.qty, 0)
+      .toLocaleString();
+}
+
+// Automatically refresh when admin changes the menu.
+function startMenuUpdates() {
+  supabaseClient
+    .channel("owino-menu-live-updates")
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "owino_menu_items"
+      },
+      () => {
+        loadMenu();
+      }
+    )
+    .subscribe();
+}
